@@ -2,3 +2,4 @@ node_modules/
 destinations.json
 frontdoor-target.json
 .env
+frontdoor-history.json

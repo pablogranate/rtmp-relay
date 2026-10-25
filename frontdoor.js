@@ -38,10 +38,21 @@ function safeEqual(a, b) {
 // --- TCP passthrough: reenvía bytes tal cual al backend configurado ---
 // ponytail: forward ciego, no entiende RTMP. Si el backend cambia de IP, el
 // próximo connect ya va al nuevo destino, sin reiniciar nada.
-const recentLog = []; // últimas conexiones, para ver en el dashboard si algo llegó
-function logConn(entry) {
-  recentLog.unshift(entry);
-  if (recentLog.length > 30) recentLog.length = 30;
+// Solo se guardan (en disco) las conexiones que mandaron al menos el handshake RTMP
+// (C0+C1 = 1537 bytes). Lo demás son scanners de internet: solo se cuentan.
+const HISTORY_FILE = path.join(__dirname, 'frontdoor-history.json');
+const MIN_RTMP_BYTES = 1537;
+const active = new Set();
+let noise = 0;
+let sessions = [];
+try { sessions = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch (_) {}
+function endConn(entry) {
+  active.delete(entry);
+  entry.end = new Date().toISOString();
+  if (entry.bytes < MIN_RTMP_BYTES) { noise++; return; }
+  sessions.unshift(entry);
+  if (sessions.length > 100) sessions.length = 100; // ponytail: últimos 100, sin rotación
+  fs.writeFile(HISTORY_FILE, JSON.stringify(sessions), () => {});
 }
 
 const server = net.createServer((client) => {
@@ -53,16 +64,17 @@ const server = net.createServer((client) => {
     bytes: 0,
     status: 'conectando',
   };
-  logConn(entry);
+  active.add(entry);
 
   if (!target.host) {
     entry.status = 'error: no hay destino configurado';
     client.destroy();
+    endConn(entry);
     return;
   }
 
   const upstream = net.connect(target.port, target.host, () => {
-    entry.status = 'ok';
+    entry.status = 'conectado';
   });
 
   client.pipe(upstream);
@@ -70,11 +82,16 @@ const server = net.createServer((client) => {
 
   client.on('data', (chunk) => { entry.bytes += chunk.length; });
 
+  let done = false;
   const closeBoth = (status) => {
+    if (done) return;
+    done = true;
     if (status) entry.status = status;
     else if (entry.status === 'conectando') entry.status = 'cerrado antes de conectar';
+    else if (entry.status === 'conectado') entry.status = 'terminó';
     client.destroy();
     upstream.destroy();
+    endConn(entry);
   };
   client.on('error', () => closeBoth('error: cliente'));
   upstream.on('error', () => closeBoth(`error: no llega a ${target.host}:${target.port}`));
@@ -125,8 +142,10 @@ code{background:#f0f0f0;padding:.1rem .3rem}
   <input type="number" id="port" placeholder="1935" value="1935" required>
   <button type="submit">Guardar</button>
 </form>
-<h3>Últimas conexiones</h3>
-<table id="tbl"><thead><tr><th>Hora</th><th>Desde</th><th>Hacia</th><th>Bytes</th><th>Estado</th></tr></thead><tbody></tbody></table>
+<h3 id="live"></h3>
+<h3>Historial de transmisiones</h3>
+<table id="tbl"><thead><tr><th>Inicio</th><th>Duración</th><th>Desde</th><th>Hacia</th><th>Bytes</th><th>Resultado</th></tr></thead><tbody></tbody></table>
+<p id="noise" style="color:#888;font-size:.85em"></p>
 <script>
 async function loadTarget() {
   const t = await fetch('/api/target').then(r => r.json());
@@ -134,15 +153,22 @@ async function loadTarget() {
   document.getElementById('port').value = t.port;
 }
 async function loadLog() {
-  const log = await fetch('/api/log').then(r => r.json());
-  document.querySelector('#tbl tbody').innerHTML = log.map(e => \`
+  const { active, sessions, noise } = await fetch('/api/log').then(r => r.json());
+  const dur = (e) => { const s = Math.round(((e.end ? new Date(e.end) : Date.now()) - new Date(e.time)) / 1000); return s >= 60 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s' : s + ' s'; };
+  const real = active.filter(e => e.bytes >= 1537);
+  document.getElementById('live').textContent = real.length
+    ? '🟢 Conectado ahora: ' + real.map(e => e.from + ' (' + dur(e) + ')').join(', ')
+    : '⚪ Sin transmisión activa';
+  document.querySelector('#tbl tbody').innerHTML = sessions.map(e => \`
     <tr>
-      <td>\${new Date(e.time).toLocaleTimeString()}</td>
+      <td>\${new Date(e.time).toLocaleString()}</td>
+      <td>\${dur(e)}</td>
       <td>\${e.from}</td>
       <td>\${e.to}</td>
       <td>\${e.bytes}</td>
       <td>\${e.status}</td>
-    </tr>\`).join('');
+    </tr>\`).join('') || '<tr><td colspan="6">Todavía no hubo transmisiones</td></tr>';
+  document.getElementById('noise').textContent = noise + ' intentos de scanners ocultos desde el último reinicio';
 }
 document.getElementById('targetForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -165,6 +191,6 @@ app.post('/api/target', (req, res) => {
   saveTarget({ host, port: Number(port) });
   res.json({ ok: true });
 });
-app.get('/api/log', (req, res) => res.json(recentLog));
+app.get('/api/log', (req, res) => res.json({ active: [...active], sessions, noise }));
 
 app.listen(DASH_PORT, () => console.log(`Dashboard en :${DASH_PORT}`));
