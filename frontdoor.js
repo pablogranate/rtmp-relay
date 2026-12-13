@@ -49,7 +49,7 @@ try { sessions = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')); } catch (_) 
 function endConn(entry) {
   active.delete(entry);
   entry.end = new Date().toISOString();
-  if (entry.bytes < MIN_RTMP_BYTES) { noise++; return; }
+  if (entry.bytes < MIN_RTMP_BYTES || !entry.rtmp) { noise++; return; }
   sessions.unshift(entry);
   if (sessions.length > 100) sessions.length = 100; // ponytail: últimos 100, sin rotación
   fs.writeFile(HISTORY_FILE, JSON.stringify(sessions), () => {});
@@ -80,7 +80,10 @@ const server = net.createServer((client) => {
   client.pipe(upstream);
   upstream.pipe(client);
 
-  client.on('data', (chunk) => { entry.bytes += chunk.length; });
+  client.on('data', (chunk) => {
+    if (entry.bytes === 0) entry.rtmp = chunk[0] === 0x03; // C0 = versión RTMP 3; HTTP/TLS/basura no empiezan así
+    entry.bytes += chunk.length;
+  });
 
   let done = false;
   const closeBoth = (status) => {
@@ -155,7 +158,7 @@ async function loadTarget() {
 async function loadLog() {
   const { active, sessions, noise } = await fetch('/api/log').then(r => r.json());
   const dur = (e) => { const s = Math.round(((e.end ? new Date(e.end) : Date.now()) - new Date(e.time)) / 1000); return s >= 60 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s' : s + ' s'; };
-  const real = active.filter(e => e.bytes >= 1537);
+  const real = active.filter(e => e.rtmp && e.bytes >= 1537);
   document.getElementById('live').textContent = real.length
     ? '🟢 Conectado ahora: ' + real.map(e => e.from + ' (' + dur(e) + ')').join(', ')
     : '⚪ Sin transmisión activa';
