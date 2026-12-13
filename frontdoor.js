@@ -55,30 +55,35 @@ function endConn(entry) {
   fs.writeFile(HISTORY_FILE, JSON.stringify(sessions), () => {});
   const secs = Math.round((Date.parse(entry.end) - Date.parse(entry.time)) / 1000);
   if (secs >= MIN_ALERT_SECS) {
-    alertWA(`⚠️ Frontdoor: terminó la transmisión de ${entry.from} (${Math.round(secs / 60)} min, ${entry.status}) → ${entry.to}`);
+    sendAlert(`⚠️ Frontdoor: terminó la transmisión de ${entry.from} (${Math.round(secs / 60)} min, ${entry.status}) → ${entry.to}`);
   }
 }
 
-// --- Alerta WhatsApp (CallMeBot) cuando termina una transmisión real larga ---
+// --- Alerta por email (SMTP) cuando termina una transmisión real larga ---
 // No distingue corte de cierre a propósito: si Pablo la cerró, el aviso es ruido de 1 mensaje.
-// Sin CALLMEBOT_PHONE/CALLMEBOT_APIKEY en el env no hace nada.
-const ALERT_PHONE = process.env.CALLMEBOT_PHONE;
-const ALERT_KEY = process.env.CALLMEBOT_APIKEY;
-const ALERT_URL = process.env.CALLMEBOT_URL || 'https://api.callmebot.com/whatsapp.php';
+// Sin SMTP_HOST / ALERT_EMAIL_TO en el env no hace nada. (CallMeBot se descartó: sin cupo.)
+const SMTP_HOST = process.env.SMTP_HOST;
+const ALERT_TO = process.env.ALERT_EMAIL_TO;
 const MIN_ALERT_SECS = Number(process.env.ALERT_MIN_SECS || 120); // sesiones más cortas son pruebas o reintentos, no avisan
 const ALERT_COOLDOWN_MS = 60000;
 const ALERT_MAX_PER_DAY = 20; // tope: nunca mandar mensajes sin límite
 let lastAlert = 0;
 let alertsToday = { day: '', n: 0 };
-function alertWA(text) {
-  if (!ALERT_PHONE || !ALERT_KEY) return;
+function sendAlert(text) {
+  if (!SMTP_HOST || !ALERT_TO) return;
   const day = new Date().toISOString().slice(0, 10);
   if (alertsToday.day !== day) alertsToday = { day, n: 0 };
   if (Date.now() - lastAlert < ALERT_COOLDOWN_MS || alertsToday.n >= ALERT_MAX_PER_DAY) return;
   lastAlert = Date.now();
   alertsToday.n++;
-  const q = new URLSearchParams({ phone: ALERT_PHONE, text, apikey: ALERT_KEY });
-  fetch(`${ALERT_URL}?${q}`).catch(() => {});
+  const user = process.env.SMTP_USER;
+  require('nodemailer').createTransport({
+    host: SMTP_HOST,
+    port: Number(process.env.SMTP_PORT || 587),
+    secure: false,
+    auth: user ? { user, pass: process.env.SMTP_PASS } : undefined,
+  }).sendMail({ from: user || 'frontdoor@localhost', to: ALERT_TO, subject: 'Frontdoor: terminó una transmisión', text })
+    .catch((e) => console.error('alerta email falló:', e.message));
 }
 
 // --- Chequeo de salud del destino: conecta al host:puerto cada 30s y guarda si responde ---

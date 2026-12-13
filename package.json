@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "express": "^4.19.2",
-    "node-media-server": "^2.6.3"
+    "node-media-server": "^2.6.3",
+    "nodemailer": "^10.6.7"
   }
 }
