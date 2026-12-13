@@ -171,7 +171,7 @@ async function loadLog() {
       <td>\${e.bytes}</td>
       <td>\${e.status}</td>
     </tr>\`).join('') || '<tr><td colspan="6">Todavía no hubo transmisiones</td></tr>';
-  document.getElementById('noise').textContent = noise + ' intentos de scanners ocultos desde el último reinicio';
+  document.getElementById('noise').textContent = noise + (noise === 1 ? ' intento de scanner oculto' : ' intentos de scanners ocultos') + ' desde el último reinicio';
 }
 document.getElementById('targetForm').addEventListener('submit', async (e) => {
   e.preventDefault();
