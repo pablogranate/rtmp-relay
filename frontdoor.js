@@ -53,7 +53,48 @@ function endConn(entry) {
   sessions.unshift(entry);
   if (sessions.length > 100) sessions.length = 100; // ponytail: últimos 100, sin rotación
   fs.writeFile(HISTORY_FILE, JSON.stringify(sessions), () => {});
+  const secs = Math.round((Date.parse(entry.end) - Date.parse(entry.time)) / 1000);
+  if (secs >= MIN_ALERT_SECS) {
+    alertWA(`⚠️ Frontdoor: terminó la transmisión de ${entry.from} (${Math.round(secs / 60)} min, ${entry.status}) → ${entry.to}`);
+  }
 }
+
+// --- Alerta WhatsApp (CallMeBot) cuando termina una transmisión real larga ---
+// No distingue corte de cierre a propósito: si Pablo la cerró, el aviso es ruido de 1 mensaje.
+// Sin CALLMEBOT_PHONE/CALLMEBOT_APIKEY en el env no hace nada.
+const ALERT_PHONE = process.env.CALLMEBOT_PHONE;
+const ALERT_KEY = process.env.CALLMEBOT_APIKEY;
+const ALERT_URL = process.env.CALLMEBOT_URL || 'https://api.callmebot.com/whatsapp.php';
+const MIN_ALERT_SECS = Number(process.env.ALERT_MIN_SECS || 120); // sesiones más cortas son pruebas o reintentos, no avisan
+const ALERT_COOLDOWN_MS = 60000;
+const ALERT_MAX_PER_DAY = 20; // tope: nunca mandar mensajes sin límite
+let lastAlert = 0;
+let alertsToday = { day: '', n: 0 };
+function alertWA(text) {
+  if (!ALERT_PHONE || !ALERT_KEY) return;
+  const day = new Date().toISOString().slice(0, 10);
+  if (alertsToday.day !== day) alertsToday = { day, n: 0 };
+  if (Date.now() - lastAlert < ALERT_COOLDOWN_MS || alertsToday.n >= ALERT_MAX_PER_DAY) return;
+  lastAlert = Date.now();
+  alertsToday.n++;
+  const q = new URLSearchParams({ phone: ALERT_PHONE, text, apikey: ALERT_KEY });
+  fetch(`${ALERT_URL}?${q}`).catch(() => {});
+}
+
+// --- Chequeo de salud del destino: conecta al host:puerto cada 30s y guarda si responde ---
+const health = { ok: null, checked: null, target: '' };
+function checkHealth() {
+  const t = loadTarget();
+  if (!t.host) { health.ok = null; health.checked = null; health.target = ''; return; }
+  const key = `${t.host}:${t.port}`;
+  const done = (ok) => { health.ok = ok; health.checked = new Date().toISOString(); health.target = key; };
+  const s = net.connect({ host: t.host, port: t.port, timeout: 5000 });
+  s.on('connect', () => { done(true); s.destroy(); });
+  s.on('timeout', () => { done(false); s.destroy(); });
+  s.on('error', () => { done(false); s.destroy(); });
+}
+setInterval(checkHealth, 30000);
+checkHealth();
 
 const server = net.createServer((client) => {
   const target = loadTarget();
@@ -145,6 +186,7 @@ code{background:#f0f0f0;padding:.1rem .3rem}
   <input type="number" id="port" placeholder="1935" value="1935" required>
   <button type="submit">Guardar</button>
 </form>
+<p id="health" style="margin:.5rem 0 0"></p>
 <h3 id="live"></h3>
 <h3>Historial de transmisiones</h3>
 <table id="tbl"><thead><tr><th>Inicio</th><th>Duración</th><th>Desde</th><th>Hacia</th><th>Bytes</th><th>Resultado</th></tr></thead><tbody></tbody></table>
@@ -156,7 +198,11 @@ async function loadTarget() {
   document.getElementById('port').value = t.port;
 }
 async function loadLog() {
-  const { active, sessions, noise } = await fetch('/api/log').then(r => r.json());
+  const { active, sessions, noise, health } = await fetch('/api/log').then(r => r.json());
+  const ago = health.checked ? Math.round((Date.now() - new Date(health.checked)) / 1000) : 0;
+  document.getElementById('health').textContent = health.ok === null
+    ? '⚪ Destino: sin configurar'
+    : (health.ok ? '🟢 Destino responde: ' : '🔴 Destino NO responde: ') + health.target + ' (chequeado hace ' + ago + ' s)';
   const dur = (e) => { const s = Math.round(((e.end ? new Date(e.end) : Date.now()) - new Date(e.time)) / 1000); return s >= 60 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s' : s + ' s'; };
   const real = active.filter(e => e.rtmp && e.bytes >= 1537);
   document.getElementById('live').textContent = real.length
@@ -192,8 +238,9 @@ app.post('/api/target', (req, res) => {
   const { host, port } = req.body;
   if (!host || !port) return res.status(400).json({ error: 'host y port requeridos' });
   saveTarget({ host, port: Number(port) });
+  checkHealth();
   res.json({ ok: true });
 });
-app.get('/api/log', (req, res) => res.json({ active: [...active], sessions, noise }));
+app.get('/api/log', (req, res) => res.json({ active: [...active], sessions, noise, health }));
 
 app.listen(DASH_PORT, () => console.log(`Dashboard en :${DASH_PORT}`));
